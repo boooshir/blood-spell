@@ -8,3 +8,5 @@
 *.obj
 /spellcheck
 /blood-spell
+/blood-spell-linux-*
+/checksums.txt

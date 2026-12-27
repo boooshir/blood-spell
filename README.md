@@ -30,8 +30,8 @@ keybind to your shell config (Fish function file, or a marked block in
 `.zshrc`/`.bashrc`):
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/OWNER/REPO/main/install.sh \
-  | sh -s -- --repo OWNER/REPO
+curl -fsSL https://raw.githubusercontent.com/boooshir/blood-spell/master/install.sh \
+  | sh -s -- --repo boooshir/blood-spell
 # options: --prefix DIR (default ~/.local), --version TAG, --from-file PATH
 ```
 
