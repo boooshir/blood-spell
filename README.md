@@ -130,6 +130,17 @@ All three bind `Ctrl+T`: type a line, press it, see bad words. Nothing is edited
 > Note: these check the shell line. Inside a full-screen TUI (OpenCode, Pi,
 > Claude Code, Codex) the shell does not own the keyboard — see daemon mode.
 
+## Update
+
+```sh
+blood-spell update --check   # compare installed vs latest release
+blood-spell update           # download latest release, verify, reinstall
+```
+
+`update` resolves the running binary's prefix and re-runs the installer for
+it, so custom `--prefix` installs stay put. Shell blocks are idempotent and
+`words.add` is kept.
+
 ## Daemon mode (for TUI plugins: OpenCode, Pi, …)
 
 ```sh
