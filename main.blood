@@ -1,7 +1,46 @@
 namespace spellcheck
 
 // Keep in sync with `version` in package.blood.
-pub const VERSION: str = "0.1.0";
+pub const VERSION: str = "0.2.0";
+
+pub const MARKER_BEGIN: str = "# >>> blood-spell >>>";
+pub const MARKER_END: str = "# <<< blood-spell <<<";
+
+pub const FISH_SNIPPET: str = r#"function blood_spell_check
+    set -l bad (commandline --current-buffer | blood-spell)
+    if test -n "$bad"
+        echo "Misspelled: $bad" >&2
+    else
+        echo "No misspellings" >&2
+    end
+    commandline -f repaint
+end
+"#;
+
+pub const ZSH_SNIPPET: str = r#"blood_spell_check() {
+  local bad
+  bad=$(print -rn -- "$BUFFER" | blood-spell)
+  if [[ -n "$bad" ]]; then
+    zle -M "Misspelled: $bad"
+  else
+    zle -M "No misspellings"
+  fi
+}
+zle -N blood_spell_check
+bindkey '^T' blood_spell_check
+"#;
+
+pub const BASH_SNIPPET: str = r#"blood_spell_check() {
+  local bad
+  bad=$(printf %s "$READLINE_LINE" | blood-spell)
+  if [[ -n "$bad" ]]; then
+    printf '\nMisspelled: %s\n' "$bad" >&2
+  else
+    printf '\nNo misspellings\n' >&2
+  fi
+}
+bind -x '"\C-t": blood_spell_check'
+"#;
 
 // ASCII codes used below: '\''=39 '/'=47 '$'=36 '@'=64 '_'=95 '.'=46
 
@@ -183,12 +222,99 @@ fn serve(h: std.ffi.MutPtr<u8>, dict: Set<str>) needs { Hun, std.sys.Stdio } fai
     }
 }
 
+fn config_home() -> Option<str> needs { std.sys.Env } {
+    let x = std.sys.Env.var("XDG_CONFIG_HOME")
+    if x is .Some(v) {
+        if !v.is_empty() {
+            return .Some(v)
+        }
+    }
+    let h = std.sys.Env.var("HOME")
+    if h is .Some(v) {
+        return .Some("${v}/.config")
+    }
+    Option.None
+}
+
+fn home_dir() -> Option<str> needs { std.sys.Env } {
+    std.sys.Env.var("HOME")
+}
+
+fn append_block(path: str, snippet: str) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+    if !std.sys.Fs.exists(path)? {
+        return
+    }
+    let content = std.sys.Fs.read_text(path)?
+    if content.contains(MARKER_BEGIN) {
+        std.sys.Stdio.write_out("already present, skipped: ${path}\n")?
+        return
+    }
+    let sep = if content.is_empty() || content.ends_with("\n") { "\n" } else { "\n\n" }
+    std.sys.write_text(path, "${content}${sep}${MARKER_BEGIN}\n${snippet}${MARKER_END}\n")?
+    std.sys.Stdio.write_out("added blood-spell block to ${path}\n")?
+}
+
+fn shell_wanted(want: str, name: str) -> bool {
+    want == "all" || want == name
+}
+
+fn run_init(want: str, print_only: bool) needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+    if print_only {
+        std.sys.Stdio.write_out("# fish: ~/.config/fish/functions/blood_spell_check.fish\n${FISH_SNIPPET}")?
+        std.sys.Stdio.write_out("# zsh: add to ~/.zshrc\n${ZSH_SNIPPET}")?
+        std.sys.Stdio.write_out("# bash: add to ~/.bashrc\n${BASH_SNIPPET}")?
+        return
+    }
+    let dic = env_or("BLOOD_SPELL_DIC", "/usr/share/hunspell/en_US.dic")
+    if !std.sys.Fs.exists(dic)? {
+        std.sys.Stdio.eprintln("blood-spell init: warning: hunspell dictionary not found at ${dic}")
+    }
+    if shell_wanted(want, "fish") {
+        let cfg = config_home()
+        if cfg is .Some(c) {
+            let fishdir = "${c}/fish"
+            if std.sys.Fs.exists(fishdir)? {
+                std.sys.Fs.make_dir_all("${fishdir}/functions")?
+                let path = "${fishdir}/functions/blood_spell_check.fish"
+                std.sys.write_text(path, FISH_SNIPPET)?
+                std.sys.Stdio.write_out("fish: installed ${path} (bind Ctrl+T)\n")?
+            }
+        }
+    }
+    let home = home_dir()
+    if home is .Some(h) {
+        if shell_wanted(want, "zsh") {
+            append_block("${h}/.zshrc", ZSH_SNIPPET)?
+        }
+        if shell_wanted(want, "bash") {
+            append_block("${h}/.bashrc", BASH_SNIPPET)?
+        }
+    }
+    std.sys.Stdio.write_out("Done. Open a new shell tab and press Ctrl+T to check a line.\n")?
+}
+
 pub fn main() fails { std.sys.IoError, std.Malformed } {
     provide { std.sys.Host } {
         provide { Hun } {
             let args = std.os.args()
             if args.contains("--version") {
                 std.sys.Stdio.write_out("blood-spell ${VERSION}\n")?
+                return
+            }
+            if args.contains("init") {
+                let want = "all"
+                let i = 0
+                while i < args.len() {
+                    if args[i] == "--shell" && i + 1 < args.len() {
+                        want = args[i + 1].clone()
+                    }
+                    i = i + 1
+                }
+                if want != "all" && want != "fish" && want != "zsh" && want != "bash" {
+                    std.sys.Stdio.eprintln("blood-spell init: unknown shell '${want}' (use fish, zsh, bash or all)")
+                    return
+                }
+                run_init(want, args.contains("--print"))?
                 return
             }
             let serve_mode = args.contains("--serve")
@@ -207,9 +333,9 @@ pub fn main() fails { std.sys.IoError, std.Malformed } {
                 return
             }
             let dict = Set.new()
-            let home = std.sys.Env.var("HOME")
-            if home is .Some(hm) {
-                let personal = "${hm}/.config/blood-spell/words.add"
+            let cfg = config_home()
+            if cfg is .Some(c) {
+                let personal = "${c}/blood-spell/words.add"
                 if std.sys.Fs.exists(personal)? {
                     load_words(personal, mut dict)?
                 }
@@ -235,6 +361,14 @@ pub fn main() fails { std.sys.IoError, std.Malformed } {
             }
         }
     }
+}
+
+test "init snippets carry keybinds and markers" {
+    assert FISH_SNIPPET.contains("blood_spell_check")
+    assert ZSH_SNIPPET.contains("bindkey '^T' blood_spell_check")
+    assert BASH_SNIPPET.contains("bind -x")
+    assert MARKER_BEGIN.contains("blood-spell")
+    assert MARKER_END.contains("blood-spell")
 }
 
 test "lowercases ascii" {

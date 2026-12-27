@@ -30,9 +30,9 @@ keybind to your shell config (Fish function file, or a marked block in
 `.zshrc`/`.bashrc`):
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/boooshir/blood-spell/master/install.sh \
-  | sh -s -- --repo boooshir/blood-spell
-# options: --prefix DIR (default ~/.local), --version TAG, --from-file PATH
+curl -fsSL https://raw.githubusercontent.com/boooshir/blood-spell/master/install.sh | sh
+# options: --prefix DIR (default ~/.local), --version TAG, --from-file PATH,
+#          --repo OWNER/REPO (default boooshir/blood-spell, for forks)
 ```
 
 Uninstall: `./uninstall.sh` (add `--purge` to also delete personal words).
@@ -66,6 +66,19 @@ Other languages: install the matching `hunspell-<lang>` package and point
 `BLOOD_SPELL_DIC=/usr/share/hunspell/fr_FR.dic blood-spell`.
 
 ## Shell keybind (on-demand check of the current line)
+
+Install it automatically — `init` writes the Fish function file and marked
+blocks in `.zshrc`/`.bashrc` for whichever shells you use (the installer
+above already ran it for you):
+
+```sh
+blood-spell init                 # all detected shells
+blood-spell init --shell zsh     # one shell only: fish | zsh | bash
+blood-spell init --print         # print snippets, change nothing (manual path)
+```
+
+Then open a new shell tab and press `Ctrl+T`: type a line, see bad words.
+Nothing is edited. Manual snippet-by-snippet setup, if you prefer it:
 
 ### Fish — `~/.config/fish/functions/blood_spell_check.fish`, then `bind \ct blood_spell_check`
 
