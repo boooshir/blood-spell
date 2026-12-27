@@ -1,0 +1,9 @@
+Package {
+    name: "spellcheck"
+    version: "0.1.0"
+    entry: "spellcheck.main"
+    ffi: Ffi {
+        symbols: ["Hunspell_*"]
+        linux: Link { libs: ["hunspell"] }
+    }
+}

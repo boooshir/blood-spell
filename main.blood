@@ -1,0 +1,265 @@
+namespace spellcheck
+
+// ASCII codes used below: '\''=39 '/'=47 '$'=36 '@'=64 '_'=95 '.'=46
+
+fn is_upper(b: u8) -> bool {
+    b >= 65 && b <= 90
+}
+
+fn is_alpha(b: u8) -> bool {
+    (b >= 97 && b <= 122) || is_upper(b)
+}
+
+fn is_digit(b: u8) -> bool {
+    b >= 48 && b <= 57
+}
+
+fn is_word_byte(b: u8) -> bool {
+    is_alpha(b) || b == 39
+}
+
+fn lower_ascii(s: str) -> str fails { std.Malformed } {
+    let out = std.bytes.Bytes.new()
+    let i = 0
+    while i < s.len() {
+        let b = s.byte(i)
+        if is_upper(b) {
+            out.push_byte(b + 32)
+        } else {
+            out.push_byte(b)
+        }
+        i = i + 1
+    }
+    out.to_str()?
+}
+
+// Words worth checking: lowercase runs of letters with internal apostrophes.
+// Skips paths, variables, mentions, identifiers, acronyms and digit-glued words.
+pub fn tokens(text: str) -> Vec<str> fails { std.Malformed } {
+    let out = Vec.new()
+    let n = text.len()
+    let i = 0
+    while i < n {
+        if !is_alpha(text.byte(i)) {
+            i = i + 1
+            continue
+        }
+        let start = i
+        let camel = false
+        let all_upper = true
+        while i < n && is_word_byte(text.byte(i)) {
+            let c = text.byte(i)
+            if i > start && is_upper(c) {
+                camel = true
+            }
+            if !is_upper(c) {
+                all_upper = false
+            }
+            i = i + 1
+        }
+        let prev_skip = start > 0 && (text.byte(start - 1) == 47 || text.byte(start - 1) == 36 || text.byte(start - 1) == 64 || text.byte(start - 1) == 95 || text.byte(start - 1) == 46 || is_digit(text.byte(start - 1)))
+        let next_skip = i < n && (text.byte(i) == 47 || text.byte(i) == 95 || is_digit(text.byte(i)))
+        if prev_skip || next_skip || camel || all_upper {
+            continue
+        }
+        let w = lower_ascii(text[start..i])?
+        while w.starts_with("'") && w.len() > 1 {
+            w = w[1..w.len()].clone()
+        }
+        while w.ends_with("'") && w.len() > 1 {
+            w = w[0..w.len() - 1].clone()
+        }
+        if !w.is_empty() {
+            out.push(w)
+        }
+    }
+    out
+}
+
+/// libhunspell in-process. The handle is an opaque pointer.
+extern service Hun {
+    fn create(aff: std.ffi.CStr, dic: std.ffi.CStr) -> std.ffi.MutPtr<u8> = "Hunspell_create"
+    fn spell(h: std.ffi.MutPtr<u8>, word: std.ffi.CStr) -> i32 = "Hunspell_spell"
+    fn destroy(h: std.ffi.MutPtr<u8>) -> () = "Hunspell_destroy"
+}
+
+fn env_or(key: str, fallback: str) -> str needs { std.sys.Env } {
+    let v = std.sys.Env.var(key)
+    if v is .Some(s) {
+        return s
+    }
+    fallback.clone()
+}
+
+fn hun_create() -> std.ffi.MutPtr<u8> needs { Hun, std.sys.Env } fails { std.Malformed } {
+    let aff = env_or("BLOOD_SPELL_AFF", "/usr/share/hunspell/en_US.aff")
+    let dic = env_or("BLOOD_SPELL_DIC", "/usr/share/hunspell/en_US.dic")
+    provide { std.mem.Arena } {
+        let ca = std.ffi.CStr.from_str(aff)?
+        let cd = std.ffi.CStr.from_str(dic)?
+        Hun.create(ca, cd)
+    }
+}
+
+fn hun_ok(h: std.ffi.MutPtr<u8>, w: str) -> bool needs { Hun } fails { std.Malformed } {
+    provide { std.mem.Arena } {
+        let cw = std.ffi.CStr.from_str(w)?
+        Hun.spell(h, cw) > 0
+    }
+}
+
+pub fn check_hun(text: str, h: std.ffi.MutPtr<u8>, personal: Set<str>) -> Vec<str> needs { Hun } fails { std.Malformed } {
+    let bad = Vec.new()
+    let seen = Set.new()
+    for w in tokens(text)? {
+        if personal.contains(w) || seen.contains(w) || hun_ok(h, w)? {
+            continue
+        }
+        seen.insert(w.clone())
+        bad.push(w.clone())
+    }
+    bad
+}
+
+fn load_words(path: str, mut dict: Set<str>) needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let text = std.sys.Fs.read_text(path)?
+    for line in text.lines() {
+        let w = line.trim()
+        if !w.is_empty() {
+            dict.insert(w.clone())
+        }
+    }
+}
+
+fn respond(text: str, h: std.ffi.MutPtr<u8>, dict: Set<str>) needs { Hun, std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+    let bad = check_hun(text, h, dict)?
+    let out = std.bytes.Bytes.new()
+    let first = true
+    for w in bad {
+        if first {
+            first = false
+        } else {
+            out.push_str(" ")
+        }
+        out.push_str(w)
+    }
+    out.push_str("\n")
+    std.sys.Stdio.write_out(out.view_of())?
+}
+
+// Daemon mode: engine loads once, each stdin line gets one response line
+// (bad words, space-joined). Per-query cost is microseconds, not a respawn.
+fn serve(h: std.ffi.MutPtr<u8>, dict: Set<str>) needs { Hun, std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+    let pending = Vec.new()
+    let chunk = std.bytes.Bytes.new()
+    loop {
+        let nread = std.sys.Stdio.read_in(mut chunk)?
+        if nread == 0 {
+            break
+        }
+        let view = chunk.view_of()
+        let i = 0
+        while i < view.len() {
+            pending.push(view[i])
+            i = i + 1
+        }
+        chunk.clear()
+        loop {
+            let pos = std.bytes.find_byte(pending.view_of(), 0, pending.len(), 10u8)
+            if pos >= pending.len() {
+                break
+            }
+            let line = std.text.from_utf8(pending.slice(0, pos))?
+            pending = pending.slice(pos + 1, pending.len())
+            respond(line, h, dict)?
+        }
+    }
+    if !pending.is_empty() {
+        let line = std.text.from_utf8(pending)?
+        respond(line, h, dict)?
+    }
+}
+
+pub fn main() fails { std.sys.IoError, std.Malformed } {
+    provide { std.sys.Host } {
+        provide { Hun } {
+            let args = std.os.args()
+            let serve_mode = args.contains("--serve")
+            let file: Option<str> = Option.None
+            for a in args {
+                if a == "--serve" {
+                    continue
+                }
+                if file is .None {
+                    file = .Some(a.clone())
+                }
+            }
+            let h = hun_create()?
+            if std.ffi.MutPtr.is_null(h) {
+                std.sys.Stdio.eprintln("blood-spell: hunspell dictionary not found (set BLOOD_SPELL_AFF/BLOOD_SPELL_DIC)")
+                return
+            }
+            let dict = Set.new()
+            let home = std.sys.Env.var("HOME")
+            if home is .Some(hm) {
+                let personal = "${hm}/.config/blood-spell/words.add"
+                if std.sys.Fs.exists(personal)? {
+                    load_words(personal, mut dict)?
+                }
+            }
+            if serve_mode {
+                serve(h, dict)?
+            } else {
+                let input = if file is .Some(f) {
+                    std.sys.Fs.read_text(f)?
+                } else {
+                    std.sys.Stdio.read_all_bytes(std.u64.MAX)?.to_str()?
+                }
+                let bad = check_hun(input, h, dict)?
+                let out = std.bytes.Bytes.new()
+                for w in bad {
+                    out.push_str(w)
+                    out.push_str("\n")
+                }
+                std.sys.Stdio.write_out(out.view_of())?
+            }
+            if !std.ffi.MutPtr.is_null(h) {
+                Hun.destroy(h)
+            }
+        }
+    }
+}
+
+test "lowercases ascii" {
+    assert lower_ascii("AbC")? == "abc"
+    assert lower_ascii("already")? == "already"
+}
+
+test "tokens skip code-ish words" {
+    let t = tokens("fix getUserName in src/main.blood for teh API $$HOME user_name")?
+    assert t.contains("fix")
+    assert t.contains("teh")
+    assert !t.contains("getusername")
+    assert !t.contains("username")
+    assert !t.contains("api")
+    assert !t.contains("home")
+}
+
+test "hunspell engine handles affix forms" {
+    provide { std.sys.Host } {
+        provide { Hun } {
+            let h = hun_create()?
+            if !std.ffi.MutPtr.is_null(h) {
+                assert hun_ok(h, "runs")?
+                assert hun_ok(h, "quickly")?
+                assert !hun_ok(h, "teh")?
+                let personal: Set<str> = Set.new()
+                let bad = check_hun("teh runs recieve", h, personal)?
+                assert bad.len() == 2
+                assert bad[0] == "teh"
+                assert bad[1] == "recieve"
+                Hun.destroy(h)
+            }
+        }
+    }
+}
