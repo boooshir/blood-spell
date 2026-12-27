@@ -1,0 +1,9 @@
+{
+  "name": "blood-spell-opencode",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "nspell": "^2.1.5",
+    "dictionary-en": "^4.0.0"
+  }
+}

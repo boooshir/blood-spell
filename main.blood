@@ -122,6 +122,63 @@ pub fn tokens(text: str) -> Vec<str> fails { std.Malformed } {
     out
 }
 
+// Byte ranges [start, end) of the words `tokens` returns, in source order.
+pub fn token_spans(text: str) -> Vec<(u64, u64)> {
+    let out = Vec.new()
+    let n = text.len()
+    let i: u64 = 0
+    while i < n {
+        if !is_alpha(text.byte(i)) {
+            i = i + 1
+            continue
+        }
+        let start = i
+        let camel = false
+        let all_upper = true
+        while i < n && is_word_byte(text.byte(i)) {
+            let c = text.byte(i)
+            if i > start && is_upper(c) {
+                camel = true
+            }
+            if !is_upper(c) {
+                all_upper = false
+            }
+            i = i + 1
+        }
+        let prev_skip = start > 0 && (text.byte(start - 1) == 47 || text.byte(start - 1) == 36 || text.byte(start - 1) == 64 || text.byte(start - 1) == 95 || text.byte(start - 1) == 46 || is_digit(text.byte(start - 1)))
+        let next_skip = i < n && (text.byte(i) == 47 || text.byte(i) == 95 || is_digit(text.byte(i)))
+        if prev_skip || next_skip || camel || all_upper {
+            continue
+        }
+        let s = start
+        let e = i
+        while s + 1 < e && text.byte(s) == 39 {
+            s = s + 1
+        }
+        while e > s + 1 && text.byte(e - 1) == 39 {
+            e = e - 1
+        }
+        if s < e {
+            out.push((s, e))
+        }
+    }
+    out
+}
+
+pub fn check_spans(text: str, h: std.ffi.MutPtr<u8>, personal: Set<str>) -> Vec<(u64, u64)> needs { Hun } fails { std.Malformed } {
+    let bad = Vec.new()
+    for span in token_spans(text) {
+        let (s, e) = span
+        let word = text[s..e].clone()
+        let lower = lower_ascii(word)?
+        if personal.contains(lower) || hun_ok(h, lower)? {
+            continue
+        }
+        bad.push(span)
+    }
+    bad
+}
+
 /// libhunspell in-process. The handle is an opaque pointer.
 extern service Hun {
     fn create(aff: std.ffi.CStr, dic: std.ffi.CStr) -> std.ffi.MutPtr<u8> = "Hunspell_create"
@@ -449,9 +506,10 @@ pub fn main() fails { std.sys.IoError, std.Malformed } {
                 return
             }
             let serve_mode = args.contains("--serve")
+            let spans_mode = args.contains("--spans")
             let file: Option<str> = Option.None
             for a in args {
-                if a == "--serve" {
+                if a == "--serve" || a == "--spans" {
                     continue
                 }
                 if file is .None {
@@ -479,11 +537,20 @@ pub fn main() fails { std.sys.IoError, std.Malformed } {
                 } else {
                     std.sys.Stdio.read_all_bytes(std.u64.MAX)?.to_str()?
                 }
-                let bad = check_hun(input, h, dict)?
                 let out = std.bytes.Bytes.new()
-                for w in bad {
-                    out.push_str(w)
-                    out.push_str("\n")
+                if spans_mode {
+                    for span in check_spans(input, h, dict)? {
+                        let (s, e) = span
+                        out.push_u64(s)
+                        out.push_str(",")
+                        out.push_u64(e)
+                        out.push_str("\n")
+                    }
+                } else {
+                    for w in check_hun(input, h, dict)? {
+                        out.push_str(w)
+                        out.push_str("\n")
+                    }
                 }
                 std.sys.Stdio.write_out(out.view_of())?
             }
@@ -520,6 +587,21 @@ test "parent_dir strips the last path component" {
 test "lowercases ascii" {
     assert lower_ascii("AbC")? == "abc"
     assert lower_ascii("already")? == "already"
+}
+
+test "token_spans matches tokens in source order" {
+    let text = "please fix teh recieve, runs fine"
+    let spans = token_spans(text)
+    let words = tokens(text)?
+    assert spans.len() == words.len()
+    assert spans.len() == 6
+    let (s2, e2) = spans[2]
+    let (s3, e3) = spans[3]
+    assert text[s2..e2].clone() == "teh"
+    assert text[s3..e3].clone() == "recieve"
+    assert s2 == 11u64 && e2 == 14u64
+    let apostrophe = token_spans("'teh' ok")
+    assert apostrophe[0] == (1u64, 4u64)
 }
 
 test "tokens skip code-ish words" {

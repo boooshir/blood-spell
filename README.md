@@ -141,6 +141,42 @@ blood-spell update           # download latest release, verify, reinstall
 it, so custom `--prefix` installs stay put. Shell blocks are idempotent and
 `words.add` is kept.
 
+## TUI integrations (OpenCode, Pi)
+
+Inside a full-screen TUI the shell does not own the keyboard, so these
+plugins draw the check directly in the prompt: misspelled words get a live
+underline in the theme's error color (red). Input text is checked only —
+nothing is edited or corrected.
+
+### OpenCode (self-contained, no `blood-spell` binary)
+
+Ships its own checker: `nspell` + `dictionary-en`, vendored via npm.
+
+```sh
+cd integrations/opencode && npm install --omit=dev
+mkdir -p ~/.config/opencode/plugins/blood-spell
+cp -r tui.js package.json package-lock.json node_modules ~/.config/opencode/plugins/blood-spell/
+```
+
+Add `"./plugins/blood-spell"` to the `plugins` array in
+`~/.config/opencode/cli.json`. The plugin polls the prompt textarea, checks it
+in-process, and applies underlined highlights via OpenTUI's edit buffer.
+`Ctrl+Alt+S` toggles it on/off. It also reads personal words from
+`~/.config/blood-spell/words.add`.
+
+The prompt textarea is read from OpenTUI's renderable tree, since the public
+plugin API exposes no prompt text (tested on OpenCode 2.6.7).
+
+### Pi (needs `blood-spell` on `PATH`)
+
+```sh
+cp integrations/pi/blood-spell.ts ~/.pi/agent/extensions/blood-spell.ts
+```
+
+Auto-discovered on next start (or `/reload`). Replaces the editor with a
+`CustomEditor` subclass that underlines misspelled words with the theme's
+error color as you type.
+
 ## Daemon mode (for TUI plugins: OpenCode, Pi, …)
 
 ```sh
@@ -165,6 +201,7 @@ No plugin ships yet — this protocol is the interface it will consume.
 ```sh
 echo "text" | blood-spell        # stdin
 blood-spell prompt.txt           # file argument
+blood-spell --spans              # "start,end" byte ranges per misspelled word
 ```
 
 Exit code is always `0` on success. Missing dictionary prints an error to
