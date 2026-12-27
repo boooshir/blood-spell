@@ -1,5 +1,8 @@
 namespace spellcheck
 
+// Keep in sync with `version` in package.blood.
+pub const VERSION: str = "0.1.0";
+
 // ASCII codes used below: '\''=39 '/'=47 '$'=36 '@'=64 '_'=95 '.'=46
 
 fn is_upper(b: u8) -> bool {
@@ -184,6 +187,10 @@ pub fn main() fails { std.sys.IoError, std.Malformed } {
     provide { std.sys.Host } {
         provide { Hun } {
             let args = std.os.args()
+            if args.contains("--version") {
+                std.sys.Stdio.write_out("blood-spell ${VERSION}\n")?
+                return
+            }
             let serve_mode = args.contains("--serve")
             let file: Option<str> = Option.None
             for a in args {

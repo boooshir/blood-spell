@@ -15,13 +15,36 @@ Personal words live in `~/.config/blood-spell/words.add` (one word per line).
 
 ## Install
 
-Arch Linux:
+### Binary only (end users, no Blood toolchain)
+
+Needs the system hunspell library and an English dictionary:
+
+```sh
+sudo pacman -S hunspell hunspell-en_us          # Arch
+sudo apt install libhunspell-1.7-0 hunspell-en-us  # Debian/Ubuntu
+```
+
+Then run the installer — it downloads the prebuilt binary for your
+architecture, verifies its checksum, installs it, and adds the `Ctrl+T`
+keybind to your shell config (Fish function file, or a marked block in
+`.zshrc`/`.bashrc`):
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/OWNER/REPO/main/install.sh \
+  | sh -s -- --repo OWNER/REPO
+# options: --prefix DIR (default ~/.local), --version TAG, --from-file PATH
+```
+
+Uninstall: `./uninstall.sh` (add `--purge` to also delete personal words).
+
+### From source (maintainers, needs Blood)
 
 ```sh
 sudo pacman -S hunspell hunspell-en_us blood   # blood: your toolchain install
+./install.sh --from-source
 ```
 
-Build and install the binary:
+Manual build, equivalent:
 
 ```sh
 cd ~/DEVELOPMENT/BLOOD/spellcheck
@@ -122,6 +145,20 @@ blood-spell prompt.txt           # file argument
 
 Exit code is always `0` on success. Missing dictionary prints an error to
 stderr and exits without output.
+
+## Releasing (maintainers)
+
+End users never install Blood — they download release binaries. To cut one:
+
+1. Bump `version` in `package.blood` and `VERSION` in `main.blood`.
+2. `blood check && blood test && blood lint`
+3. Build per architecture (`--target` for cross builds):
+   `blood build --release -o blood-spell-linux-x86_64`
+4. `sha256sum blood-spell-linux-* > checksums.txt`
+5. `gh release create vX.Y.Z blood-spell-linux-* checksums.txt`
+
+`install.sh` resolves the latest release, downloads
+`blood-spell-linux-<arch>`, and verifies it against `checksums.txt`.
 
 ## Development
 
